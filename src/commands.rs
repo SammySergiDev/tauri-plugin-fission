@@ -1,7 +1,6 @@
 //! The webview's commands, `plugin:fission|<name>`, which `@fissiongg/sdk/tauri`
-//! calls. Each forwards to [`Fission`]. A dropped event (consent denied, or
-//! an envelope ingest would refuse) is not an error: an `Err` makes the JS
-//! entry fall back to its browser client, so it is kept for real failures.
+//! calls. Each forwards to [`Fission`]. A dropped event is not an error.
+//! Consent changes must explicitly acknowledge persistence and cleanup.
 
 use std::time::Duration;
 
@@ -32,7 +31,9 @@ pub(crate) fn set_consent<R: Runtime>(
     app: AppHandle<R>,
     patch: ConsentPatch,
 ) -> Result<(), String> {
-    app.fission().set_consent(patch).map_err(|e| e.to_string())
+    app.fission()
+        .set_consent(patch)
+        .map_err(|_| "Fission could not save consent. Retry the complete choice.".to_owned())
 }
 
 #[command]

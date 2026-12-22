@@ -1,6 +1,9 @@
 //! The client, the crash path and the plugin on Tauri's mock runtime, each
 //! against the local ingest double.
 
+#[path = "consent_recovery.rs"]
+mod consent_recovery;
+
 use std::{
     fs,
     sync::{Mutex, MutexGuard},
@@ -50,6 +53,7 @@ fn start(dir: &std::path::Path, endpoint: &str, app_version: &str) -> Fission {
         app_version: app_version.into(),
         dir: dir.to_owned(),
         initial_consent: crate::Consent::default(),
+        consent_override: None,
     };
     Fission::start(settings, system_context(app_version)).unwrap()
 }
@@ -103,8 +107,9 @@ fn a_session_sends_start_events_and_identity_and_survives_a_restart() {
     );
     assert!(queued(dir.path()).is_empty(), "sent events leave the file");
 
-    // Same install id on the next launch, and a session_end for this one,
-    // which never ended cleanly.
+    // Same install id on the next launch. A run that ends without an exit
+    // is covered in consent_recovery.
+    assert!(client.shutdown(Duration::from_secs(5)));
     let next = start(dir.path(), &server.url, "1.4.1");
     assert!(next.flush(Duration::from_secs(5)));
     let events = server.events();
@@ -112,10 +117,7 @@ fn a_session_sends_start_events_and_identity_and_survives_a_restart() {
     assert_eq!(label(end), event_type::SESSION_END);
     assert_eq!(end["sessionId"], client.session_id());
     assert_eq!(end["appVersion"], "1.4.0");
-    assert_eq!(
-        end["event"]["properties"],
-        json!({ "abnormal": true, "reason": "unclean_exit" })
-    );
+    assert!(end["event"]["properties"]["abnormal"].is_null());
     assert_eq!(events[5]["userId"], events[0]["userId"]);
     assert_ne!(events[5]["sessionId"], events[0]["sessionId"]);
 }
@@ -282,6 +284,33 @@ fn a_401_holds_the_queue_and_a_500_keeps_it_for_later() {
         "an explicit flush retries now"
     );
     assert!(queued(dir.path()).is_empty());
+}
+
+/// Runs in a child process so the test can read its real stderr.
+#[test]
+fn a_rejected_key_is_visible_in_development_without_a_logger() {
+    const CHILD: &str = "FISSION_TEST_REJECTED_KEY";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::start(vec![(401, vec![], "{}".into())]);
+        let client = start(dir.path(), &server.url, "1.0.0");
+        assert!(!client.flush(Duration::from_secs(5)));
+        assert!(!client.flush(Duration::from_secs(5)));
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::a_rejected_key_is_visible_in_development_without_a_logger",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines = stderr.matches("the SDK key was rejected (401)").count();
+    assert_eq!(lines, usize::from(cfg!(debug_assertions)), "{stderr}");
+    assert!(!stderr.contains("fis_test"));
 }
 
 #[test]
@@ -620,10 +649,14 @@ fn every_event_the_plugin_emits_matches_the_committed_sample() {
     on_window_event(&client, "main", &WindowEvent::Focused(false), true);
     on_window_event(&client, "main", &WindowEvent::Destroyed, true);
     client.identify(Some("user-1".into()), Some(json!({ "plan": "pro" })));
-    crash::record(&client);
     on_run_event(&client, &RunEvent::Exit, true);
+    let mut events = server.wait_for(|e| e.iter().any(|e| label(e) == event_type::SESSION_END));
 
-    let events = server.wait_for(|e| e.iter().any(|e| label(e) == event_type::SESSION_END));
+    // A confirmed crash closes its run. Collect that sample separately.
+    let panic_dir = tempfile::tempdir().unwrap();
+    let panic_client = start(panic_dir.path(), "http://127.0.0.1:9", "1.0.0");
+    crash::record(&panic_client);
+    events.extend(crashes(panic_dir.path()));
     let anonymous_id = events[0]["userId"].as_str().unwrap().to_owned();
     // The same sample on every OS.
     let os = format!(

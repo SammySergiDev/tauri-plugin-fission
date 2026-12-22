@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -18,7 +19,7 @@ use serde_json::{json, Value};
 
 use crate::{
     check::check_envelope_json,
-    consent::{Consent, ConsentPatch, ConsentValue},
+    consent::{Consent, ConsentPatch, ConsentValue, SessionConsent},
     contract::{event, event_type},
     crash::{self, SessionMarker},
     envelope::{iso8601, now_ms, Envelope, Event, Properties},
@@ -38,6 +39,7 @@ pub(crate) struct Settings {
     pub app_version: String,
     pub dir: PathBuf,
     pub initial_consent: Consent,
+    pub consent_override: Option<Consent>,
 }
 
 #[derive(Default)]
@@ -59,7 +61,7 @@ pub(crate) struct Inner {
     /// One session per launch.
     pub(crate) session: SessionMarker,
     // Lock before identity or queue, including the worker's batch snapshot.
-    pub(crate) consent: Mutex<Consent>,
+    pub(crate) consent: Mutex<SessionConsent>,
     pub(crate) started_at: AtomicU64,
     system: Properties,
     identity: Mutex<Identity>,
@@ -89,22 +91,32 @@ fn saved_user_id(path: &Path) -> Option<String> {
         .and_then(|v| v["userId"].as_str().map(str::to_owned))
 }
 
+// Keep in step with uses_identity in the renderer SDK.
+const IDENTITY_FIELDS: [&str; 4] = ["identifiedUserId", "userTraits", "groupId", "groupTraits"];
+
+fn identity_event(event: &Event) -> bool {
+    matches!(event.name.as_deref(), Some(event::IDENTIFY | "group"))
+}
+
 /// Identity is stamped on ordinary activity too. Keep anonymous events when
 /// identify permission is withdrawn, and forget all rows with old stamps.
 fn enforce_consent(queue: &mut Queue, consent: Consent) -> std::io::Result<()> {
     if consent.analytics == ConsentValue::Denied {
-        return queue.discard(|_| true);
+        return queue.clear();
     }
     if consent.identify == ConsentValue::Denied {
+        if queue.is_empty() {
+            return queue.clear();
+        }
         queue.discard(|line| {
             let Ok(envelope) = serde_json::from_str::<Envelope>(line) else {
                 return true;
             };
             let event = envelope.event;
-            event.name.as_deref() == Some(event::IDENTIFY)
-                || event.properties.is_some_and(|p| {
-                    p.contains_key("identifiedUserId") || p.contains_key("userTraits")
-                })
+            identity_event(&event)
+                || event
+                    .properties
+                    .is_some_and(|p| IDENTITY_FIELDS.iter().any(|key| p.contains_key(*key)))
         })?;
     }
     Ok(())
@@ -115,12 +127,27 @@ impl Fission {
     /// open, starts a new one and the worker that sends.
     pub(crate) fn start(settings: Settings, system: Properties) -> std::io::Result<Self> {
         let dir = settings.dir;
-        fs::create_dir_all(&dir)?;
+        let opened = fs::create_dir_all(&dir).and_then(|_| {
+            SessionConsent::open(&dir, settings.initial_consent, settings.consent_override)
+        });
+        let mut queue = Queue::open(dir.join(QUEUE_FILE));
+        let state = opened
+            .and_then(|state| {
+                enforce_consent(&mut queue, state.choice)?;
+                if state.choice.analytics == ConsentValue::Denied {
+                    SessionMarker::remove(&dir)?;
+                }
+                Ok(state)
+            })
+            .unwrap_or_else(|_| {
+                log::warn!("fission: cannot confirm previous consent, waiting for a new choice");
+                let _ = queue.clear();
+                let _ = SessionMarker::remove(&dir);
+                SessionConsent::unconfirmed(&dir)
+            });
+        let consent = state.choice;
         let user_id = saved_user_id(&dir.join("install.json"))
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let consent = Consent::load_or(&dir.join("consent.json"), settings.initial_consent);
-        let mut queue = Queue::open(dir.join(QUEUE_FILE));
-        enforce_consent(&mut queue, consent)?;
         let previous = SessionMarker::read(&dir);
         let now = now_ms();
         let session = SessionMarker {
@@ -136,7 +163,7 @@ impl Fission {
                 dir,
                 user_id,
                 session,
-                consent: Mutex::new(consent),
+                consent: Mutex::new(state),
                 started_at: AtomicU64::new(now),
                 system,
                 identity: Mutex::default(),
@@ -150,9 +177,10 @@ impl Fission {
             if let Some(previous) = previous {
                 client.close_previous(&previous);
             }
-            client.begin_session(&consent)?;
-        } else {
-            SessionMarker::remove(&client.inner.dir);
+            if client.begin_session(&consent).is_err() {
+                log::warn!("fission: session storage unavailable, waiting for confirmation");
+                client.pause(&mut lock(&client.inner.consent));
+            }
         }
         let transport = Transport::new(&settings.endpoint, &settings.api_key);
         let worker = client.clone();
@@ -187,7 +215,7 @@ impl Fission {
         );
         props.insert(
             "consent".into(),
-            serde_json::to_value(*consent).unwrap_or_default(),
+            serde_json::to_value(consent).unwrap_or_default(),
         );
         self.emit_with_consent(consent, Event::new(event_type::SESSION_START, None, props));
         Ok(())
@@ -215,7 +243,8 @@ impl Fission {
     /// Sets (or with `None` clears) identity for subsequent activity.
     /// Requires both analytics and identify permission.
     pub fn identify(&self, user_id: Option<String>, traits: Option<Value>) {
-        let consent = lock(&self.inner.consent);
+        let state = lock(&self.inner.consent);
+        let consent = state.choice;
         if consent.analytics != ConsentValue::Granted || consent.identify != ConsentValue::Granted {
             return;
         }
@@ -233,7 +262,7 @@ impl Fission {
         props.insert("traits".into(), Value::Object(traits));
         props.insert(
             "consent".into(),
-            serde_json::to_value(*consent).unwrap_or_default(),
+            serde_json::to_value(consent).unwrap_or_default(),
         );
         if user_id.is_some() {
             props.insert("previousAnonymousId".into(), json!(self.inner.user_id));
@@ -244,32 +273,61 @@ impl Fission {
         );
     }
 
-    /// Updates consent; absent fields keep their value. Saved to disk.
-    pub fn set_consent(&self, patch: ConsentPatch) -> std::io::Result<()> {
-        let mut consent = lock(&self.inner.consent);
-        let previous = *consent;
-        consent.apply(patch);
-        let saved = consent.save(&self.inner.dir.join("consent.json"));
-        if saved.is_err() {
-            // A failed write cannot grant a new permission. Still honor all
-            // withdrawals in this process and report the persistence error.
-            *consent = Consent::denied();
-        }
-        if consent.analytics == ConsentValue::Denied || consent.identify == ConsentValue::Denied {
-            *lock(&self.inner.identity) = Identity::default();
-            enforce_consent(&mut lock(&self.inner.queue), *consent)?;
-        }
-        if consent.analytics == ConsentValue::Denied {
-            SessionMarker::remove(&self.inner.dir);
-        } else if previous.analytics == ConsentValue::Denied {
-            self.begin_session(&consent)?;
-        }
-        saved
+    fn pause(&self, state: &mut SessionConsent) {
+        *state = SessionConsent::failed(&self.inner.dir);
+        *lock(&self.inner.identity) = Identity::default();
+        let _ = lock(&self.inner.queue).clear();
+        let _ = SessionMarker::remove(&self.inner.dir);
     }
 
-    /// The current consent.
+    /// Update a choice and confirm that storage and queue cleanup succeeded.
+    /// A failure pauses all categories. Retry the complete choice explicitly.
+    pub fn set_consent(&self, patch: ConsentPatch) -> std::io::Result<()> {
+        let mut state = lock(&self.inner.consent);
+        if state.closed {
+            return Err(std::io::Error::other("analytics is closed"));
+        }
+        let previous = state.choice;
+        let mut next = previous;
+        next.apply(patch);
+        let dir = &self.inner.dir;
+        let result = (|| {
+            fs::create_dir_all(dir)?;
+            // Before regranting, retry any previous failed purge even when
+            // memory is empty. Never replay rows from a withdrawn session.
+            if previous.analytics == ConsentValue::Denied || next.analytics == ConsentValue::Denied
+            {
+                lock(&self.inner.queue).clear()?;
+                SessionMarker::remove(dir)?;
+            } else {
+                enforce_consent(&mut lock(&self.inner.queue), next)?;
+            }
+            state.save(dir, next, patch)?;
+            if next.analytics == ConsentValue::Granted && previous.analytics == ConsentValue::Denied
+            {
+                self.begin_session(&next)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.pause(&mut state);
+        } else if state.choice.analytics == ConsentValue::Denied
+            || state.choice.identify == ConsentValue::Denied
+        {
+            *lock(&self.inner.identity) = Identity::default();
+        }
+        result
+    }
+
+    /// Current effective permissions. All are denied during an unresolved save.
     pub fn consent(&self) -> Consent {
-        *lock(&self.inner.consent)
+        lock(&self.inner.consent).choice
+    }
+
+    /// A previous choice or save could not be confirmed. Ask again before
+    /// collecting or showing a saved preference in settings.
+    pub fn consent_pending(&self) -> bool {
+        lock(&self.inner.consent).pending
     }
 
     /// Sends everything queued now. True when the queue drained within
@@ -285,8 +343,16 @@ impl Fission {
         end.duration_ms =
             Some(now_ms().saturating_sub(self.inner.started_at.load(Ordering::Relaxed)));
         self.emit(end);
-        SessionMarker::remove(&self.inner.dir);
-        self.ask(timeout, Msg::Shutdown)
+        let drained = self.ask(timeout, Msg::Shutdown);
+        let mut state = lock(&self.inner.consent);
+        if !state.closed {
+            let _ = SessionMarker::remove(&self.inner.dir);
+            if state.pending {
+                let _ = lock(&self.inner.queue).clear();
+            }
+        }
+        state.finish(&self.inner.dir);
+        drained
     }
 
     fn ask(&self, timeout: Duration, msg: fn(Duration, Sender<bool>) -> Msg) -> bool {
@@ -300,7 +366,8 @@ impl Fission {
     }
 
     pub(crate) fn emit(&self, event: Event) {
-        let consent = lock(&self.inner.consent);
+        let state = lock(&self.inner.consent);
+        let consent = state.choice;
         self.emit_with_consent(&consent, event);
     }
 
@@ -311,12 +378,13 @@ impl Fission {
             return;
         }
         if consent.identify != ConsentValue::Granted {
-            if event.name.as_deref() == Some(event::IDENTIFY) {
+            if identity_event(&event) {
                 return;
             }
             if let Some(p) = &mut event.properties {
-                p.remove("identifiedUserId");
-                p.remove("userTraits");
+                for key in IDENTITY_FIELDS {
+                    p.remove(key);
+                }
             }
         }
         if event.kind == event_type::CUSTOM && consent.identify == ConsentValue::Granted {
@@ -443,7 +511,8 @@ impl Fission {
 
     /// Moves the session marker's last activity forward, at most once a tick.
     fn touch_marker(&self, marked: u64) -> u64 {
-        let consent = lock(&self.inner.consent);
+        let state = lock(&self.inner.consent);
+        let consent = state.choice;
         if consent.analytics == ConsentValue::Denied {
             return marked;
         }
@@ -472,7 +541,8 @@ impl Fission {
             }
             // Copied out so the queue is not locked during the request.
             let batch: Vec<String> = {
-                let consent = lock(&self.inner.consent);
+                let state = lock(&self.inner.consent);
+                let consent = state.choice;
                 let queue = lock(&self.inner.queue);
                 if consent.analytics == ConsentValue::Denied || queue.is_empty() {
                     return true;
@@ -502,7 +572,7 @@ impl Fission {
                     }
                 }
                 Outcome::AuthStop(status) => {
-                    log::error!("fission: ingest refused the API key ({status}); sending stops until the next launch");
+                    report_rejected_key(status);
                     s.stopped = true;
                     return false;
                 }
@@ -522,6 +592,20 @@ impl Fission {
             }
         }
     }
+}
+
+/// Never include the key. A development build prints this even when the app
+/// has no logger. A release build only logs it.
+fn report_rejected_key(status: u16) {
+    let message = format!(
+        "fission: the SDK key was rejected ({status}). Nothing is sent until you restart the app \
+         with a valid key. Check FISSION_API_KEY against Developers > SDK & Keys in Fission."
+    );
+    if cfg!(debug_assertions) && !log::log_enabled!(log::Level::Error) {
+        // eprintln! panics when stderr is closed.
+        let _ = writeln!(std::io::stderr(), "{message}");
+    }
+    log::error!("{message}");
 }
 
 struct Sending {

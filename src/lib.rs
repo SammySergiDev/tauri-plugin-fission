@@ -6,8 +6,8 @@
 //! }
 //! ```
 //!
-//! Add `"fission:default"` to a capability so the webview can call it
-//! through `@fissiongg/sdk/tauri`. In Rust, use [`FissionExt::fission`]:
+//! Grant local tracking views `fission:allow-track` and reserve
+//! `fission:allow-set-consent` for trusted settings. In Rust, use [`FissionExt::fission`]:
 //! `app.fission().track("export_finished", Some(json!({ "rows": 12 })))`.
 //!
 //! The plugin owns the anonymous id, the session, consent, a disk queue and
@@ -54,6 +54,7 @@ pub struct Builder {
     track_focus: bool,
     capture_crashes: bool,
     initial_consent: Consent,
+    consent_override: Option<Consent>,
 }
 
 impl Builder {
@@ -65,13 +66,24 @@ impl Builder {
             track_focus: true,
             capture_crashes: true,
             initial_consent: Consent::default(),
+            consent_override: None,
         }
     }
 
     /// Wait for the app to grant consent before the first session.
-    /// A saved choice takes precedence on subsequent launches.
+    /// Only a confirmed, explicit choice can authorize subsequent launches.
     pub fn require_consent(mut self) -> Self {
         self.initial_consent = Consent::denied();
+        self
+    }
+
+    /// Narrow saved permissions before opening the queue or starting a session.
+    /// Supply the app's latest durable choice on every launch. Use
+    /// [`Consent::denied`] if the app cannot confirm that choice. Never
+    /// grants a category that was denied in the plugin. After startup use
+    /// [`Fission::set_consent`] for an explicit change.
+    pub fn consent_override(mut self, limit: Consent) -> Self {
+        self.consent_override = Some(limit);
         self
     }
 
@@ -103,6 +115,7 @@ impl Builder {
             track_focus,
             capture_crashes,
             initial_consent,
+            consent_override,
         } = self;
         PluginBuilder::new("fission")
             .invoke_handler(tauri::generate_handler![
@@ -120,6 +133,7 @@ impl Builder {
                     endpoint,
                     app_version,
                     initial_consent,
+                    consent_override,
                     dir: app.path().app_data_dir()?.join("fission"),
                 };
                 let fission = Fission::start(settings, system)?;
