@@ -1,0 +1,38 @@
+{
+  "$comment": "Generated from the @fissiongg/sdk package. Do not edit by hand.",
+  "wireVersion": "1",
+  "headers": {
+    "sdkVersion": "x-fission-sdk-version",
+    "wireVersion": "x-fission-wire-version"
+  },
+  "eventTypes": ["session_start", "session_end", "custom"],
+  "limits": {
+    "maxBatchEvents": 500,
+    "maxRequestBytes": 2097152,
+    "maxPropertiesBytes": 65536,
+    "maxPropertiesKeys": 128,
+    "maxPropertiesDepth": 5,
+    "maxNameLength": 255,
+    "maxUserIdLength": 255,
+    "maxSessionIdLength": 255,
+    "maxParentEventIdLength": 255,
+    "maxAppVersionLength": 64,
+    "maxTimestampLength": 64,
+    "minDurationMs": 0
+  },
+  "jsonParsing": {
+    "trimWhitespaces": true,
+    "convertEmptyStringsToNull": true
+  },
+  "events": {
+    "app_crash": "app.crash",
+    "identify": "identify",
+    "tauri_app_exit": "tauri.app.exit",
+    "tauri_app_ready": "tauri.app.ready",
+    "tauri_app_resumed": "tauri.app.resumed",
+    "tauri_window_blurred": "tauri.window.blurred",
+    "tauri_window_created": "tauri.window.created",
+    "tauri_window_destroyed": "tauri.window.destroyed",
+    "tauri_window_focused": "tauri.window.focused"
+  }
+}

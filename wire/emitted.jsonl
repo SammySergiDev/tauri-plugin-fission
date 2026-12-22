@@ -1,0 +1,9 @@
+{"name":"app.crash","properties":{"process_type":"main","reason":"panic","fatal":true,"os":"<node platform>"}}
+{"name":"identify","properties":{"identifiedUserId":"user-1","userTraits":{"plan":"pro"},"userId":"user-1","traits":{"plan":"pro"},"consent":{"analytics":"granted","identify":"granted","diagnostics":"granted"},"previousAnonymousId":"<anonymous id>"}}
+{"name":"tauri.app.exit","properties":{"identifiedUserId":"user-1","userTraits":{"plan":"pro"}}}
+{"name":"tauri.app.ready","properties":{}}
+{"name":"tauri.app.resumed","properties":{}}
+{"name":"tauri.window.blurred","properties":{"label":"main"}}
+{"name":"tauri.window.created","properties":{"label":"main"}}
+{"name":"tauri.window.destroyed","properties":{"label":"main"}}
+{"name":"tauri.window.focused","properties":{"label":"main"}}

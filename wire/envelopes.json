@@ -1,0 +1,25 @@
+{
+  "$comment": "Generated from the @fissiongg/sdk package. Do not edit by hand.",
+  "envelopes": [
+    {
+      "label": "session_start with system context",
+      "json": "{\"id\":\"0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b\",\"userId\":\"99999999-8888-4777-8666-555555555555\",\"sessionId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"appVersion\":\"1.4.0\",\"timestamp\":\"2026-12-06T12:00:00.000Z\",\"event\":{\"type\":\"session_start\",\"properties\":{\"system\":{\"os\":\"darwin\",\"platform\":\"darwin\",\"osVersion\":\"15.1.0\",\"arch\":\"arm64\",\"cpuCount\":10,\"locale\":\"en-GB\"},\"sdk\":{\"kind\":\"tauri\",\"version\":\"0.1.2\"}}}}"
+    },
+    {
+      "label": "session_end with durationMs",
+      "json": "{\"id\":\"0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b\",\"userId\":\"99999999-8888-4777-8666-555555555555\",\"sessionId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"appVersion\":\"1.4.0\",\"timestamp\":\"2026-12-06T12:00:00.000Z\",\"event\":{\"type\":\"session_end\",\"properties\":{},\"durationMs\":93000}}"
+    },
+    {
+      "label": "custom event with every optional field",
+      "json": "{\"id\":\"0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b\",\"userId\":\"99999999-8888-4777-8666-555555555555\",\"sessionId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"appVersion\":\"1.4.0\",\"timestamp\":\"2026-12-06T12:00:00.000Z\",\"event\":{\"type\":\"custom\",\"name\":\"export_finished\",\"properties\":{\"format\":\"csv\",\"rows\":1200,\"ratio\":0.25,\"ok\":true,\"tags\":[\"a\",\"b\"]},\"durationMs\":0,\"parentEventId\":\"11111111-2222-4333-8444-555555555555\"}}"
+    },
+    {
+      "label": "custom event with no optional field and a null sessionId",
+      "json": "{\"id\":\"0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b\",\"userId\":\"99999999-8888-4777-8666-555555555555\",\"sessionId\":null,\"timestamp\":\"2026-12-06T12:00:00.000Z\",\"event\":{\"type\":\"custom\",\"name\":\"button_clicked\"}}"
+    },
+    {
+      "label": "non-ASCII text and characters JSON escapes",
+      "json": "{\"id\":\"0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b\",\"userId\":\"99999999-8888-4777-8666-555555555555\",\"sessionId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"appVersion\":\"2.0.0-beta.1\",\"timestamp\":\"2026-12-06T12:00:00.000Z\",\"event\":{\"type\":\"custom\",\"name\":\"café_opened\",\"properties\":{\"title\":\"Grüße, 日本語, emoji 🚀\",\"quote\":\"say \\\"hi\\\"\\\\now\",\"control\":\"line\\nbreak\\ttab\\u0001\",\"html\":\"</script>\",\"nested\":{\"depth\":{\"n\":-3,\"big\":9007199254740991,\"none\":null}}}}}"
+    }
+  ]
+}

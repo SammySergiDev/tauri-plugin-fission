@@ -1,0 +1,11 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = "Lets the webview call every Fission command: track, identify, set_consent, flush and session_id."
+permissions = [
+  "allow-track",
+  "allow-identify",
+  "allow-set-consent",
+  "allow-flush",
+  "allow-session-id",
+]
