@@ -20,7 +20,7 @@ plugin is for desktop apps on Windows, macOS and Linux. From your app's root:
 
 ```sh
 cargo add --manifest-path src-tauri/Cargo.toml tauri-plugin-fission@0.3.0
-npm install @fissiongg/sdk@0.5.0 @tauri-apps/api@^2
+npm install @fissiongg/sdk@0.5.1 @tauri-apps/api@^2
 ```
 
 The npm package is the webview half. Skip it if you only track from Rust.
