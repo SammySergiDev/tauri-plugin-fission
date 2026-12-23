@@ -19,18 +19,31 @@ You need Tauri 2.13 or later in the 2.x series and Rust 1.92 or later. The
 plugin is for desktop apps on Windows, macOS and Linux. From your app's root:
 
 ```sh
-cargo add --manifest-path src-tauri/Cargo.toml tauri-plugin-fission@0.1.2
-npm install @fissiongg/sdk@0.3.2 @tauri-apps/api@^2
+cargo add --manifest-path src-tauri/Cargo.toml tauri-plugin-fission@0.2.0
+npm install @fissiongg/sdk@0.4.0 @tauri-apps/api@^2
 ```
 
 The npm package is the webview half. Skip it if you only track from Rust.
 
+On Windows on ARM, add **C++ Clang Compiler for Windows** in the Visual Studio
+Installer first. One of the plugin's dependencies compiles C code.
+
+Coming from 0.1.2? Read [Upgrading](#upgrading-from-012) before you ship.
+
 ## Set up
 
 **1. Register the plugin** in `src-tauri/src/lib.rs`. [Create an app](https://app.fission.gg/signup)
-in Fission and set its SDK key as `FISSION_API_KEY` when Cargo compiles. This
-example leaves the plugin out when there is no key, and sends nothing until the
-user agrees.
+in Fission and copy its SDK key from **Developers → SDK & Keys**. Rust reads the
+key when it **compiles**, so set it in the terminal that starts or builds the app.
+
+| Terminal | Command |
+| --- | --- |
+| macOS or Linux | `export FISSION_API_KEY="your SDK key"` |
+| Windows PowerShell | `$env:FISSION_API_KEY = "your SDK key"` |
+| Windows Command Prompt | `set "FISSION_API_KEY=your SDK key"` |
+
+This example leaves the plugin out when there is no key, and sends nothing until
+the user agrees.
 
 ```rust
 let mut builder = tauri::Builder::default();
@@ -42,18 +55,24 @@ if let Some(key) = option_env!("FISSION_API_KEY")
         .require_consent()
         .build();
     builder = builder.plugin(plugin);
+} else if cfg!(debug_assertions) {
+    eprintln!("Fission is off. Set FISSION_API_KEY in this terminal and start the app again.");
 }
 ```
 
 The key only allows sending events, but anyone with your app can extract it.
-Never ship any other Fission token.
+Never ship any other Fission token. During development, the plugin prints a
+message in the terminal when Fission rejects the key.
 
 **2. Allow your webview to use it.** Add these to the capability of a trusted
 local window. `fission:default` would allow all five commands.
 
 ```json
-["fission:allow-session-id", "fission:allow-track", "fission:allow-set-consent"]
+["fission:allow-track", "fission:allow-set-consent"]
 ```
+
+Add `fission:allow-session-id` if you read the session ID, or if you use
+`@fissiongg/sdk` 0.3.2 or earlier.
 
 **3. Track something.** From the webview:
 
@@ -62,8 +81,8 @@ import { createTauriAnalytics } from '@fissiongg/sdk/tauri';
 
 const analytics = createTauriAnalytics({});
 
-// From your privacy setting:
-analytics.setConsent({ analytics: 'granted' });
+// From your privacy setting. False means the choice was not saved.
+const saved = await analytics.saveConsent({ analytics: 'granted' });
 
 // When an export finishes:
 analytics.track('export.completed', { format: 'csv' });
@@ -78,8 +97,8 @@ use tauri_plugin_fission::FissionExt;
 app.fission().track("export.completed", Some(json!({ "format": "csv" })));
 ```
 
-The [full quickstart](https://docs.fission.gg/quickstart/tauri) covers separate
-settings windows, testing and checking that events arrive.
+The quickstart has a [ready-made consent checkbox](https://docs.fission.gg/quickstart/tauri#consent).
+It also covers separate settings windows, testing and checking that events arrive.
 
 ## What it collects
 
@@ -89,7 +108,7 @@ recorded or sent until your app grants consent.
 | Sent | Contents |
 | --- | --- |
 | With every event | A random installation ID, a session ID, an event ID, your app's version and the time |
-| Session start | Operating system, kernel version (macOS and Linux), CPU architecture and core count, locale (when set in the environment), plugin version and the consent choice |
+| Session start | Operating system, kernel version (macOS and Linux), CPU architecture and core count, locale (when set in the environment), plugin version, the consent choice and whether it is a debug build |
 | Session end | How long it lasted, and whether the previous run crashed or stopped without exiting |
 | App and window events | Ready, resumed and exit. Window created, destroyed, focused and blurred, with the window's Tauri label |
 | `app.crash` | That a panic ended the app, and the operating system. No panic message, stack trace or memory dump |
@@ -110,19 +129,41 @@ to stored events. See the [privacy notice](https://fission.gg/privacy) and the
 **On the user's device**, the plugin keeps four files in the `fission` folder of
 your app's data directory: `install.json`, `consent.json`, `session.json` and the
 unsent events in `queue.jsonl`. Withdrawing analytics consent deletes the unsent
-events. If the choice cannot be saved, `set_consent` returns an error and
-collection stops for that run, but the earlier choice can apply again at the next
-launch. The npm package's `setConsent` only logs that error. To show the user a
-retry, call the command yourself and handle the rejection:
+events. A request already on its way can still arrive.
 
-```ts
-import { invoke } from '@tauri-apps/api/core';
+A saved choice survives a normal exit, a force quit and a crash. If a change
+cannot be saved, `saveConsent` returns `false`, collection stops, and it stays
+off after a restart until a retry succeeds. Show the user a retry.
 
-await invoke('plugin:fission|set_consent', { patch: { analytics: 'denied' } });
+There is one limit. If nothing in that folder can be written, not even the
+existing consent file, the plugin cannot record the change, and an earlier choice
+can apply again at a later launch. To cover that, keep the choice in your own settings and
+pass it at startup. It can only narrow what is allowed.
+
+```rust
+use tauri_plugin_fission::{Builder, Consent};
+
+// `saved_choice` is the full Consent from your own settings, if you have one.
+let plugin = Builder::new(key)
+    .require_consent()
+    .consent_override(saved_choice.unwrap_or_else(Consent::denied))
+    .build();
 ```
 
 A network failure does not stop your app. Up to 1,000 events wait on disk and are
 sent later. Past that, the oldest are dropped.
+
+## Upgrading from 0.1.2
+
+**Collection starts off for everyone who already has your app**, including people
+who opted in and apps that do not use `.require_consent()`. A choice saved by
+0.1.2 can look the same as an opt-out that failed to save, so 0.2.0 does not trust
+it. Events 0.1.2 had not sent yet are discarded.
+
+Ask once after the update. In Rust, `app.fission().consent_pending()` tells you
+when, with `tauri_plugin_fission::FissionExt` imported. Expect reported activity to
+dip until people answer. New installations are unaffected, and later launches
+keep the new choice.
 
 ## Contributing
 

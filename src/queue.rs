@@ -33,6 +33,13 @@ pub fn append_line(path: &Path, line: &str) -> io::Result<()> {
     file.sync_data()
 }
 
+pub(crate) fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 impl Queue {
     /// Loads the queue file, skipping lines that are not a JSON object (a
     /// write cut short by a crash or a full disk).
@@ -87,6 +94,15 @@ impl Queue {
     pub fn acknowledge(&mut self, sent: &[String]) -> io::Result<()> {
         let sent: HashSet<&str> = sent.iter().map(String::as_str).collect();
         self.discard(|line| sent.contains(line))
+    }
+
+    /// Forget even a queue that was unreadable or failed an earlier rewrite.
+    /// An empty in-memory queue is not proof that disk cleanup succeeded.
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.lines.clear();
+        self.bytes = 0;
+        remove_if_present(&self.path)?;
+        remove_if_present(&self.path.with_extension("jsonl.tmp"))
     }
 
     /// Drop buffered rows in memory and on disk in the same critical section.

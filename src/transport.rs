@@ -4,15 +4,17 @@
 //! - 2xx with a JSON body: sent. A 2xx that is not JSON (a captive portal's
 //!   page) is retried.
 //! - 401 and 403: stop sending and keep the queue until the next launch.
-//! - 402 `quota_exceeded` (Free's hard stop): keep the queue and send nothing
-//!   until midnight UTC of the `resets` day in `x-fission-quota` (or the
-//!   body's `periodEnd`), plus up to a minute of jitter; an hour when no day
-//!   is given; never more than 35 days.
+//! - 402 `quota_exceeded`: keep the batch until the UTC reset with up to a
+//!   minute of jitter. Only a Free recheck hint can bring the attempt forward.
+//!   Respect Retry-After, with a 35-day ceiling on corrupt dates.
 //! - 429: retry after `retry-after` seconds.
 //! - any other 4xx: the server will never take the batch, so drop it.
 //! - 5xx and network errors: retry with jittered backoff (1 s to 60 s).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use time::{
+    format_description::well_known::Rfc2822, macros::format_description, Date, OffsetDateTime,
+};
 
 use crate::{contract, envelope::now_ms};
 
@@ -30,23 +32,26 @@ pub enum Outcome {
 const QUOTA_PAUSE_FALLBACK: Duration = Duration::from_secs(60 * 60);
 const QUOTA_PAUSE_MAX: Duration = Duration::from_secs(35 * 24 * 60 * 60);
 const QUOTA_RESUME_JITTER_MS: u64 = 60_000;
+const QUOTA_RECHECK_MS: u64 = 3_600_000;
+const RECHECK_JITTER_MS: u64 = 900_000;
 
 /// Days since 1970-01-01 of a `YYYY-MM-DD` date.
 fn days_from_civil(date: &str) -> Option<i64> {
-    let b = date.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
-        return None;
+    let day = Date::parse(date, format_description!("[year]-[month]-[day]")).ok()?;
+    Some(day.midnight().assume_utc().unix_timestamp() / 86_400)
+}
+
+fn retry_floor(value: &str, now_ms: u64) -> Duration {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Duration::from_secs(seconds);
     }
-    let num = |r: std::ops::Range<usize>| date.get(r)?.parse::<i64>().ok();
-    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
-    Some(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468)
+    // HTTP dates use the fixed English weekday and month names with GMT.
+    OffsetDateTime::parse(value, &Rfc2822)
+        .ok()
+        .and_then(|at| u64::try_from(at.unix_timestamp()).ok())
+        .map(|seconds| Duration::from_millis((seconds * 1000).saturating_sub(now_ms)))
+        .unwrap_or_default()
 }
 
 /// How long a 402 pauses sending, as `quotaPauseUntil` in the SDK.
@@ -57,13 +62,9 @@ pub fn quota_pause(quota_header: Option<&str>, body: &str, now_ms: u64) -> Durat
             .find(|(k, _)| k.trim() == "resets")
             .map(|(_, v)| v.trim().to_owned())
     });
-    let from_body = || {
-        serde_json::from_str::<serde_json::Value>(body)
-            .ok()
-            .and_then(|v| v["periodEnd"].as_str().map(str::to_owned))
-    };
+    let limits = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
     let reset_ms = from_header
-        .or_else(from_body)
+        .or_else(|| limits["periodEnd"].as_str().map(str::to_owned))
         .and_then(|day| days_from_civil(&day))
         .and_then(|days| u64::try_from(days).ok())
         .map(|days| days * 86_400_000)
@@ -72,6 +73,14 @@ pub fn quota_pause(quota_header: Option<&str>, body: &str, now_ms: u64) -> Durat
         Some(at) => Duration::from_millis(at - now_ms + jitter_ms(QUOTA_RESUME_JITTER_MS)),
         None => QUOTA_PAUSE_FALLBACK,
     };
+    if limits["error"] == "quota_exceeded"
+        && limits["plan"] == "free"
+        && limits["recheckAfterMs"].as_u64() == Some(QUOTA_RECHECK_MS)
+    {
+        return pause.min(Duration::from_millis(
+            QUOTA_RECHECK_MS + jitter_ms(RECHECK_JITTER_MS),
+        ));
+    }
     pause.min(QUOTA_PAUSE_MAX)
 }
 
@@ -90,11 +99,12 @@ pub fn classify(status: u16, body: &str, header: impl Fn(&str) -> Option<String>
         200..=299 if serde_json::from_str::<serde_json::Value>(body).is_ok() => Outcome::Sent,
         200..=299 => Outcome::Retry(None),
         401 | 403 => Outcome::AuthStop(status),
-        402 => Outcome::Paused(quota_pause(
-            header("x-fission-quota").as_deref(),
-            body,
-            now_ms(),
-        )),
+        402 => {
+            let now = now_ms();
+            let pause = quota_pause(header("x-fission-quota").as_deref(), body, now);
+            let minimum = retry_floor(retry_after.as_deref().unwrap_or_default(), now);
+            Outcome::Paused(pause.max(minimum).min(QUOTA_PAUSE_MAX))
+        }
         429 => Outcome::Retry(
             retry_after
                 .as_deref()
@@ -209,6 +219,36 @@ mod tests {
         assert_eq!(classify(500, "", none), Outcome::Retry(None));
         assert_eq!(classify(503, "", none), Outcome::Retry(None));
         assert!(matches!(classify(402, "{}", none), Outcome::Paused(_)));
+    }
+
+    #[test]
+    fn a_free_upgrade_can_be_rechecked_only_on_an_explicit_hint() {
+        let now = 1_797_552_000_000; // December 2026
+        let reset = Some("plan=free; resets=2027-01-01");
+        let body = r#"{"error":"quota_exceeded","plan":"free","recheckAfterMs":3600000}"#;
+        let pause = quota_pause(reset, body, now);
+        assert!((Duration::from_secs(3600)..Duration::from_secs(4500)).contains(&pause));
+        for legacy in [
+            body.replace("free", "pro"),
+            body.replace("quota_exceeded", "unknown"),
+            body.replace("3600000", "1"),
+            body.replace("3600000", "null"),
+        ] {
+            assert!(quota_pause(reset, &legacy, now) > Duration::from_secs(86_400));
+        }
+        let soon = 1_798_761_600_000 - 120_000; // Two minutes before Jan 1, 2027 UTC
+        let short = quota_pause(reset, body, soon);
+        assert!((Duration::from_secs(120)..Duration::from_secs(180)).contains(&short));
+        assert_eq!(
+            classify(402, body, retry_after("7200")),
+            Outcome::Paused(Duration::from_secs(7200))
+        );
+        assert_eq!(
+            retry_floor("Fri, 01 Jan 2027 00:00:00 GMT", soon),
+            Duration::from_secs(120)
+        );
+        assert_eq!(retry_floor("invalid", now), Duration::ZERO);
+        assert_eq!(days_from_civil("2027-02-29"), None);
     }
 
     #[test]

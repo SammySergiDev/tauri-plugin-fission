@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-fission"
-version = "0.1.2"
+version = "0.2.0"
 description = "Fission analytics for Tauri v2 apps: sessions, lifecycle, custom events and crash counts."
 edition = "2021"
 publish = ["crates-io"]
@@ -28,6 +28,7 @@ links = "tauri-plugin-fission"
 tauri = { version = "2.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+time = { version = "0.3", features = ["macros", "parsing"] }
 ureq = "3.6"
 uuid = { version = "1", features = ["v4"] }
 log = "0.4"

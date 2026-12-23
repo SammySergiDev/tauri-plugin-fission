@@ -24,7 +24,7 @@ use crate::{
     contract::{event, event_type},
     envelope::{now_ms, Event, Properties},
     lifecycle::node_platform,
-    queue::{append_line, QUEUE_FILE},
+    queue::{append_line, remove_if_present, QUEUE_FILE},
 };
 
 /// The open session, in `session.json` until the session ends cleanly.
@@ -54,8 +54,9 @@ impl SessionMarker {
         fs::rename(tmp, dir.join(MARKER))
     }
 
-    pub fn remove(dir: &Path) {
-        let _ = fs::remove_file(dir.join(MARKER));
+    pub fn remove(dir: &Path) -> io::Result<()> {
+        remove_if_present(&dir.join(MARKER))?;
+        remove_if_present(&dir.join("session.json.tmp"))
     }
 }
 
@@ -112,10 +113,10 @@ pub(crate) fn record(client: &Fission) {
     let inner: &Inner = &client.inner;
     // A panic can originate in the thread holding the consent lock. Never
     // deadlock the panic hook or record a crash while consent is changing.
-    let Ok(consent) = inner.consent.try_lock() else {
+    let Ok(mut consent) = inner.consent.try_lock() else {
         return;
     };
-    if consent.analytics != ConsentValue::Granted
+    if consent.choice.analytics != ConsentValue::Granted
         || inner.crash_recorded.swap(true, Ordering::SeqCst)
     {
         return;
@@ -150,19 +151,20 @@ pub(crate) fn record(client: &Fission) {
         match inner.queue.try_lock() {
             Ok(mut queue) => {
                 let _ = queue.push(line);
-                return;
+                break;
             }
             Err(TryLockError::Poisoned(poisoned)) => {
                 let _ = poisoned.into_inner().push(line);
-                return;
+                break;
             }
             Err(TryLockError::WouldBlock) if waited.elapsed() < QUEUE_WAIT => {
                 thread::sleep(Duration::from_millis(2));
             }
             Err(TryLockError::WouldBlock) => {
                 let _ = append_line(&inner.dir.join(QUEUE_FILE), &line);
-                return;
+                break;
             }
         }
     }
+    consent.finish(&inner.dir);
 }

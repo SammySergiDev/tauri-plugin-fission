@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copy the source of a published release from crates.io into this repository.
 #
-#   scripts/sync-release.sh 0.1.2
+#   scripts/sync-release.sh <version>
 #
 # README.md and the other files that exist only here are left alone. Review
 # the diff before committing: a change accepted here that the release does

@@ -93,6 +93,10 @@ pub fn system_context(app_version: &str) -> Properties {
         system.insert("locale".into(), json!(l));
     }
     system.insert("appVersion".into(), json!(app_version));
+    // Session-level evidence lets activation exclude debug desktop builds.
+    if cfg!(debug_assertions) {
+        system.insert("isDevelopment".into(), json!(true));
+    }
     system
 }
 
@@ -163,6 +167,10 @@ mod tests {
         let system = system_context("1.4.0");
         assert_eq!(system["os"], node_platform(std::env::consts::OS));
         assert_eq!(system["appVersion"], "1.4.0");
+        assert_eq!(
+            system.get("isDevelopment"),
+            cfg!(debug_assertions).then_some(&json!(true))
+        );
         assert!(system["cpuCount"].as_u64().unwrap() >= 1);
         #[cfg(unix)]
         assert!(system["osVersion"].is_string());
