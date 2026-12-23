@@ -51,6 +51,7 @@ pub const DEFAULT_ENDPOINT: &str = "https://app.fission.gg";
 pub struct Builder {
     api_key: String,
     endpoint: String,
+    environment: Option<String>,
     track_focus: bool,
     capture_crashes: bool,
     initial_consent: Consent,
@@ -63,6 +64,8 @@ impl Builder {
         Self {
             api_key: api_key.into(),
             endpoint: DEFAULT_ENDPOINT.to_owned(),
+            environment: (cfg!(debug_assertions) && tauri::is_dev())
+                .then(|| "development".to_owned()),
             track_focus: true,
             capture_crashes: true,
             initial_consent: Consent::default(),
@@ -93,6 +96,13 @@ impl Builder {
         self
     }
 
+    /// Sets the default `properties.env`. Only Tauri development runs with
+    /// debug assertions default to `development`. An event's own `env` wins.
+    pub fn environment(mut self, environment: impl Into<String>) -> Self {
+        self.environment = Some(environment.into());
+        self
+    }
+
     /// Records `tauri.window.focused` and `tauri.window.blurred` (on by
     /// default). Turn it off to send fewer events from apps that switch
     /// windows often.
@@ -112,6 +122,7 @@ impl Builder {
         let Self {
             api_key,
             endpoint,
+            environment,
             track_focus,
             capture_crashes,
             initial_consent,
@@ -131,6 +142,7 @@ impl Builder {
                 let settings = client::Settings {
                     api_key,
                     endpoint,
+                    environment,
                     app_version,
                     initial_consent,
                     consent_override,

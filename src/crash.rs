@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
+    check::check_envelope_json,
     client::{Fission, Inner},
     consent::ConsentValue,
     contract::{event, event_type},
@@ -35,6 +36,8 @@ pub(crate) struct SessionMarker {
     pub started_at: u64,
     pub last_activity_at: u64,
     pub app_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
     /// Set by the panic hook when the main thread panicked.
     #[serde(default)]
     pub crashed: bool,
@@ -128,21 +131,19 @@ pub(crate) fn record(client: &Fission) {
         ..inner.session.clone()
     };
     let _ = crashed.write(&inner.dir);
-    let session = &inner.session;
     let event = Event::new(
         event_type::CUSTOM,
         Some(event::APP_CRASH),
         crash_properties(),
     );
-    let envelope = client.envelope(
-        Some(&session.session_id),
-        &session.app_version,
-        now_ms(),
-        event,
-    );
+    let envelope = client.envelope(&inner.session, now_ms(), event);
     let Ok(line) = serde_json::to_string(&envelope) else {
         return;
     };
+    if check_envelope_json(&line).is_some() {
+        consent.finish(&inner.dir);
+        return;
+    }
     // The worker holds the queue only for a moment; the panicking thread may
     // hold it itself, and then the line goes straight to the file, which the
     // next launch reads.

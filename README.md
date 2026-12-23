@@ -19,8 +19,8 @@ You need Tauri 2.13 or later in the 2.x series and Rust 1.92 or later. The
 plugin is for desktop apps on Windows, macOS and Linux. From your app's root:
 
 ```sh
-cargo add --manifest-path src-tauri/Cargo.toml tauri-plugin-fission@0.2.0
-npm install @fissiongg/sdk@0.4.0 @tauri-apps/api@^2
+cargo add --manifest-path src-tauri/Cargo.toml tauri-plugin-fission@0.3.0
+npm install @fissiongg/sdk@0.5.0 @tauri-apps/api@^2
 ```
 
 The npm package is the webview half. Skip it if you only track from Rust.
@@ -28,7 +28,8 @@ The npm package is the webview half. Skip it if you only track from Rust.
 On Windows on ARM, add **C++ Clang Compiler for Windows** in the Visual Studio
 Installer first. One of the plugin's dependencies compiles C code.
 
-Coming from 0.1.2? Read [Upgrading](#upgrading-from-012) before you ship.
+Upgrading? Read what changes from [0.2.0](#upgrading-from-020) or
+[0.1.2](#upgrading-from-012) before you ship.
 
 ## Set up
 
@@ -100,6 +101,24 @@ app.fission().track("export.completed", Some(json!({ "format": "csv" })));
 The quickstart has a [ready-made consent checkbox](https://docs.fission.gg/quickstart/tauri#consent).
 It also covers separate settings windows, testing and checking that events arrive.
 
+## Production and Development
+
+Use one app and one key for every build. Fission keeps labelled test events in a
+separate **Development** report, and both reports count toward your usage.
+
+| Build | Report |
+| --- | --- |
+| `tauri dev` | Development |
+| `tauri build`, including `--debug` and release profiles with debug assertions | Production |
+| Any build with `.environment("development")` on the Rust builder | Development |
+| Any build with `.environment("production")` on the Rust builder | Production |
+
+The plugin labels a run by itself only when `tauri::is_dev()` is true **and** Rust
+debug assertions are on. The label is the `env` property on each event. An event's
+own `env` wins, so leave it off individual events to keep a session in one report.
+A label does not grant consent or stop delivery.
+[How labels work](https://docs.fission.gg/guide/environments)
+
 ## What it collects
 
 **Collection is on by default.** With `.require_consent()`, as above, nothing is
@@ -107,7 +126,7 @@ recorded or sent until your app grants consent.
 
 | Sent | Contents |
 | --- | --- |
-| With every event | A random installation ID, a session ID, an event ID, your app's version and the time |
+| With every event | A random installation ID, a session ID, an event ID, your app's version, the time and an `env` label when one is set |
 | Session start | Operating system, kernel version (macOS and Linux), CPU architecture and core count, locale (when set in the environment), plugin version, the consent choice and whether it is a debug build |
 | Session end | How long it lasted, and whether the previous run crashed or stopped without exiting |
 | App and window events | Ready, resumed and exit. Window created, destroyed, focused and blurred, with the window's Tauri label |
@@ -152,6 +171,18 @@ let plugin = Builder::new(key)
 
 A network failure does not stop your app. Up to 1,000 events wait on disk and are
 sent later. Past that, the oldest are dropped.
+
+## Upgrading from 0.2.0
+
+**`tauri dev` runs move to the Development report.** In 0.2.0 they went to
+Production, so expect Production counts to drop by your own test activity. Every
+`tauri build` stays in Production. Use `.environment("production")` to keep the old
+behaviour. Events you already sent do not move.
+
+If your events carry an `env` property of their own, it still wins over the label.
+Rename it if it means something else in your app.
+
+Saved consent choices and unsent events carry over. There is nothing to ask again.
 
 ## Upgrading from 0.1.2
 

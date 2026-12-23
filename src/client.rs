@@ -37,6 +37,7 @@ pub(crate) struct Settings {
     pub api_key: String,
     pub endpoint: String,
     pub app_version: String,
+    pub environment: Option<String>,
     pub dir: PathBuf,
     pub initial_consent: Consent,
     pub consent_override: Option<Consent>,
@@ -155,6 +156,7 @@ impl Fission {
             started_at: now,
             last_activity_at: now,
             app_version: settings.app_version,
+            environment: settings.environment,
             crashed: false,
         };
         let (tx, rx) = mpsc::channel();
@@ -399,29 +401,29 @@ impl Fission {
             props.extend(event.properties.take().unwrap_or_default());
             event.properties = Some(props);
         }
-        let session = &self.inner.session;
-        let envelope = self.envelope(
-            Some(&session.session_id),
-            &session.app_version,
-            now_ms(),
-            event,
-        );
+        let envelope = self.envelope(&self.inner.session, now_ms(), event);
         self.inner.last_activity.store(now_ms(), Ordering::Relaxed);
         self.enqueue(&envelope);
     }
 
     pub(crate) fn envelope(
         &self,
-        session_id: Option<&str>,
-        app_version: &str,
+        session: &SessionMarker,
         at_ms: u64,
-        event: Event,
+        mut event: Event,
     ) -> Envelope {
+        if let Some(environment) = &session.environment {
+            event
+                .properties
+                .get_or_insert_with(Properties::new)
+                .entry("env")
+                .or_insert_with(|| json!(environment));
+        }
         Envelope {
             id: uuid::Uuid::new_v4().to_string(),
             user_id: self.inner.user_id.clone(),
-            session_id: session_id.map(str::to_owned),
-            app_version: Some(app_version.to_owned()),
+            session_id: Some(session.session_id.clone()),
+            app_version: Some(session.app_version.clone()),
             timestamp: iso8601(at_ms),
             event,
         }
@@ -462,15 +464,7 @@ impl Fission {
             crash::abnormal_end_properties(previous.crashed),
         );
         event.duration_ms = Some(ended.saturating_sub(previous.started_at));
-        {
-            let envelope = self.envelope(
-                Some(&previous.session_id),
-                &previous.app_version,
-                ended,
-                event,
-            );
-            self.enqueue(&envelope);
-        }
+        self.enqueue(&self.envelope(previous, ended, event));
     }
 
     // ---- the worker thread --------------------------------------------------

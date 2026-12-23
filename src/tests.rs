@@ -51,6 +51,7 @@ fn start(dir: &std::path::Path, endpoint: &str, app_version: &str) -> Fission {
         api_key: "fis_test".into(),
         endpoint: endpoint.into(),
         app_version: app_version.into(),
+        environment: None,
         dir: dir.to_owned(),
         initial_consent: crate::Consent::default(),
         consent_override: None,
@@ -557,6 +558,12 @@ fn the_plugin_records_the_app_and_its_windows_on_the_mock_runtime() {
     app.run(|_, _| {});
 
     let events = server.wait_for(|e| e.iter().any(|e| label(e) == event_type::SESSION_END));
+    for event in &events {
+        assert_eq!(
+            event["event"]["properties"].get("env"),
+            (cfg!(debug_assertions) && tauri::is_dev()).then_some(&json!("development"))
+        );
+    }
     let labels: Vec<&str> = events.iter().map(label).collect();
     for expected in [
         event_type::SESSION_START,
@@ -587,6 +594,66 @@ fn the_plugin_records_the_app_and_its_windows_on_the_mock_runtime() {
         !dir.join("session.json").exists(),
         "a clean exit leaves no open session"
     );
+}
+
+#[test]
+fn a_build_override_applies_to_every_event_including_a_recovered_crash() {
+    let _process = process();
+    let (data, id) = app_data();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = id;
+    let app = mock_builder()
+        .plugin(
+            Builder::new("fis_test")
+                .endpoint("http://127.0.0.1:9")
+                .environment("qa")
+                .capture_crashes(false)
+                .build(),
+        )
+        .build(context)
+        .unwrap();
+    let client = app.fission();
+    client.track("export.started", None);
+    client.track(
+        "export.completed",
+        Some(json!({"env": "production", "environment": "user choice"})),
+    );
+    client.track("custom.null", Some(json!({"env": null})));
+    client.track("custom.empty", Some(json!({"env": ""})));
+    crash::record(client);
+    drop(app);
+
+    let server = Server::start(vec![ok()]);
+    let next = start(&data.path().join("fission"), &server.url, "2.0.0");
+    assert!(next.flush(Duration::from_secs(5)));
+    let events = server.events();
+    assert_eq!(
+        events.iter().map(label).collect::<Vec<_>>(),
+        [
+            event_type::SESSION_START,
+            "export.started",
+            "export.completed",
+            "custom.null",
+            "custom.empty",
+            event::APP_CRASH,
+            event_type::SESSION_END,
+            event_type::SESSION_START,
+        ]
+    );
+    for event in [&events[0], &events[1], &events[5], &events[6]] {
+        assert_eq!(event["event"]["properties"]["env"], "qa");
+    }
+    assert_eq!(events[2]["event"]["properties"]["env"], "production");
+    assert_eq!(
+        events[2]["event"]["properties"]["environment"],
+        "user choice"
+    );
+    assert_eq!(
+        events[3]["event"]["properties"].get("env"),
+        Some(&Value::Null)
+    );
+    assert_eq!(events[4]["event"]["properties"]["env"], "");
+    assert!(events[7]["event"]["properties"].get("env").is_none());
 }
 
 #[test]
