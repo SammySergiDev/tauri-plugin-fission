@@ -12,6 +12,7 @@ fn opt_in(dir: &Path, server: &Server) -> Fission {
         api_key: "fis_test".into(),
         endpoint: server.url.clone(),
         app_version: "1.0.0".into(),
+        environment: None,
         dir: dir.to_owned(),
         initial_consent: Consent::denied(),
         consent_override: None,
