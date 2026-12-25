@@ -335,6 +335,7 @@ impl Fission {
     /// Sends everything queued now. True when the queue drained within
     /// `timeout`; false when sending failed or is paused (it retries later).
     pub fn flush(&self, timeout: Duration) -> bool {
+        self.retry_queue_write();
         self.ask(timeout, Msg::Flush)
     }
 
@@ -345,6 +346,7 @@ impl Fission {
         end.duration_ms =
             Some(now_ms().saturating_sub(self.inner.started_at.load(Ordering::Relaxed)));
         self.emit(end);
+        self.retry_queue_write();
         let drained = self.ask(timeout, Msg::Shutdown);
         let mut state = lock(&self.inner.consent);
         if !state.closed {
@@ -454,6 +456,16 @@ impl Fission {
         }
     }
 
+    fn retry_queue_write(&self) {
+        let state = lock(&self.inner.consent);
+        if state.closed || state.choice.analytics != ConsentValue::Granted {
+            return;
+        }
+        if let Err(e) = lock(&self.inner.queue).retry_write() {
+            log::warn!("fission: could not write the queue: {e}");
+        }
+    }
+
     /// Ends the previous session at its last recorded activity. The panic
     /// hook sets `reason` to `crash` for confirmed crashes.
     fn close_previous(&self, previous: &SessionMarker) {
@@ -496,6 +508,7 @@ impl Fission {
                 Err(RecvTimeoutError::Timeout) => {
                     next_tick = Instant::now() + FLUSH_INTERVAL;
                     marked = self.touch_marker(marked);
+                    self.retry_queue_write();
                     self.drain(&mut sender, Instant::now() + SEND_TIMEOUT, false);
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
