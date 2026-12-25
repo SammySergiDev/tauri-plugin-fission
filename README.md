@@ -19,8 +19,8 @@ You need Tauri 2.13 or later in the 2.x series and Rust 1.92 or later. The
 plugin is for desktop apps on Windows, macOS and Linux. From your app's root:
 
 ```sh
-cargo add --manifest-path src-tauri/Cargo.toml tauri-plugin-fission@0.3.0
-npm install @fissiongg/sdk@0.5.1 @tauri-apps/api@^2
+cargo add --manifest-path src-tauri/Cargo.toml tauri-plugin-fission@0.3.1
+npm install @fissiongg/sdk@0.5.2 @tauri-apps/api@^2
 ```
 
 The npm package is the webview half. Skip it if you only track from Rust.
@@ -28,8 +28,8 @@ The npm package is the webview half. Skip it if you only track from Rust.
 On Windows on ARM, add **C++ Clang Compiler for Windows** in the Visual Studio
 Installer first. One of the plugin's dependencies compiles C code.
 
-Upgrading? Read what changes from [0.2.0](#upgrading-from-020) or
-[0.1.2](#upgrading-from-012) before you ship.
+Upgrading? Read what changes from [0.3.0](#upgrading-from-030),
+[0.2.0](#upgrading-from-020) or [0.1.2](#upgrading-from-012) before you ship.
 
 ## Set up
 
@@ -171,6 +171,19 @@ let plugin = Builder::new(key)
 
 A network failure does not stop your app. Up to 1,000 events wait on disk and are
 sent later. Past that, the oldest are dropped.
+
+## Upgrading from 0.3.0
+
+Update the version and lockfile; consent gates and Rust APIs are unchanged.
+
+- Queue rewrites use fewer disk writes and still sync to disk before replacing
+  the queue file. Queue limits and event fields are unchanged.
+- A record with invalid UTF-8 no longer hides valid queued events. If a write
+  leaves an incomplete record, the next event is stored separately.
+- The plugin retries events it couldn't write on an explicit flush, the periodic
+  worker tick and normal shutdown, even while the network is offline. Events
+  can still be lost if the disk remains unavailable or the process is killed
+  before a successful write.
 
 ## Upgrading from 0.2.0
 

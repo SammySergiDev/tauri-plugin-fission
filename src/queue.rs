@@ -1,12 +1,12 @@
 //! The disk queue: one serialized envelope per line (JSON Lines) under
-//! `app_data_dir()/fission/`. An event is appended as it arrives, so it
-//! survives a crash the moment `push` returns; the file is rewritten
-//! (temp file, then rename) only when sent events leave the front.
+//! `app_data_dir()/fission/`. Events append as they arrive. A failed write
+//! keeps events in memory for retry; acknowledgment, repair, and pruning
+//! rewrite the file atomically.
 
 use std::{
     collections::{HashSet, VecDeque},
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, BufWriter, Write},
     path::{Path, PathBuf},
 };
 
@@ -20,6 +20,8 @@ pub struct Queue {
     path: PathBuf,
     lines: VecDeque<String>,
     bytes: usize,
+    needs_separator: bool,
+    dirty: bool,
 }
 
 /// The queue's file in the plugin's data directory.
@@ -28,8 +30,13 @@ pub const QUEUE_FILE: &str = "queue.jsonl";
 /// Appends one line to the file without the queue: the panic hook's path
 /// when the queue is locked by the thread that panicked.
 pub fn append_line(path: &Path, line: &str) -> io::Result<()> {
+    append_row(path, line, false)
+}
+
+fn append_row(path: &Path, line: &str, separate: bool) -> io::Result<()> {
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    file.write_all(format!("{line}\n").as_bytes())?;
+    let prefix = if separate { "\n" } else { "" };
+    file.write_all(format!("{prefix}{line}\n").as_bytes())?;
     file.sync_data()
 }
 
@@ -44,19 +51,33 @@ impl Queue {
     /// Loads the queue file, skipping lines that are not a JSON object (a
     /// write cut short by a crash or a full disk).
     pub fn open(path: PathBuf) -> Self {
-        let text = fs::read_to_string(&path).unwrap_or_default();
-        let lines: VecDeque<String> = text
-            .lines()
-            .filter(|l| {
-                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(l).is_ok()
-            })
-            .map(str::to_owned)
-            .collect();
-        let bytes = lines.iter().map(String::len).sum();
-        let mut queue = Self { path, lines, bytes };
-        let kept = queue.lines.len();
-        queue.enforce_caps();
-        if queue.lines.len() != kept || text.lines().count() != kept {
+        let data = fs::read(&path).unwrap_or_default();
+        let mut lines = VecDeque::new();
+        let mut damaged = false;
+        for row in data.split_inclusive(|&byte| byte == b'\n') {
+            let (line, terminated) = match row.strip_suffix(b"\n") {
+                Some(line) => (line, true),
+                None => (row, false),
+            };
+            match std::str::from_utf8(line) {
+                Ok(line)
+                    if serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(line)
+                        .is_ok() =>
+                {
+                    lines.push_back(line.to_owned());
+                    damaged |= !terminated;
+                }
+                _ => damaged = true,
+            }
+        }
+        let mut queue = Self {
+            path,
+            bytes: lines.iter().map(String::len).sum(),
+            lines,
+            needs_separator: damaged,
+            dirty: false,
+        };
+        if queue.enforce_caps() > 0 || damaged {
             queue
                 .rewrite()
                 .unwrap_or_else(|e| log::warn!("fission: queue rewrite failed: {e}"));
@@ -72,14 +93,28 @@ impl Queue {
         self.lines.is_empty()
     }
 
-    /// Adds one serialized envelope at the back, on disk first.
+    /// Adds one serialized envelope at the back and attempts to persist it.
     pub fn push(&mut self, line: String) -> io::Result<()> {
         self.bytes += line.len();
         self.lines.push_back(line);
         if self.enforce_caps() > 0 {
             return self.rewrite();
         }
-        append_line(&self.path, self.lines.back().expect("just pushed"))
+        let result = append_row(
+            &self.path,
+            self.lines.back().expect("just pushed"),
+            self.needs_separator,
+        );
+        self.needs_separator = result.is_err();
+        self.dirty |= result.is_err();
+        result
+    }
+
+    pub fn retry_write(&mut self) -> io::Result<()> {
+        if self.dirty {
+            self.rewrite()?;
+        }
+        Ok(())
     }
 
     /// The front of the queue that fits one batch request.
@@ -101,8 +136,11 @@ impl Queue {
     pub fn clear(&mut self) -> io::Result<()> {
         self.lines.clear();
         self.bytes = 0;
-        remove_if_present(&self.path)?;
-        remove_if_present(&self.path.with_extension("jsonl.tmp"))
+        let result = remove_if_present(&self.path)
+            .and_then(|()| remove_if_present(&self.path.with_extension("jsonl.tmp")));
+        self.needs_separator = result.is_err();
+        self.dirty = result.is_err();
+        result
     }
 
     /// Drop buffered rows in memory and on disk in the same critical section.
@@ -130,17 +168,26 @@ impl Queue {
         dropped
     }
 
-    fn rewrite(&self) -> io::Result<()> {
+    fn rewrite(&mut self) -> io::Result<()> {
         let tmp = self.path.with_extension("jsonl.tmp");
-        {
-            let mut file = File::create(&tmp)?;
+        let result = (|| {
+            let mut file = BufWriter::new(File::create(&tmp)?);
             for line in &self.lines {
                 file.write_all(line.as_bytes())?;
                 file.write_all(b"\n")?;
             }
-            file.sync_data()?;
+            file.flush()?;
+            file.get_ref().sync_data()?;
+            drop(file);
+            fs::rename(&tmp, &self.path)
+        })();
+        self.dirty = result.is_err();
+        if result.is_ok() {
+            self.needs_separator = false;
+        } else {
+            let _ = remove_if_present(&tmp);
         }
-        fs::rename(tmp, &self.path)
+        result
     }
 }
 
@@ -181,6 +228,67 @@ mod tests {
         q.acknowledge(&[first]).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("{}\n", line(2)));
         assert_eq!(Queue::open(path).batch(20), vec![line(2)]);
+    }
+
+    #[test]
+    fn recovers_complete_rows_before_a_torn_utf8_character() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(QUEUE_FILE);
+        let mut q = Queue::open(path.clone());
+        q.push(line(1)).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"name\":\"\xf0\x9f")
+            .unwrap();
+        let mut q = Queue::open(path.clone());
+        q.push(line(2)).unwrap();
+        assert_eq!(Queue::open(path).batch(20), vec![line(1), line(2)]);
+    }
+
+    #[test]
+    fn separates_a_torn_append_from_the_next_successful_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(QUEUE_FILE);
+        let mut q = Queue::open(path.clone());
+        q.push(line(1)).unwrap();
+        let backup = dir.path().join("backup");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(q.push(line(2)).is_err());
+
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"n\":")
+            .unwrap();
+        q.push(line(3)).unwrap();
+        assert_eq!(Queue::open(path).batch(20), vec![line(1), line(3)]);
+    }
+
+    #[test]
+    fn a_blocked_repair_does_not_prevent_a_new_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(QUEUE_FILE);
+        append_line(&path, &line(1)).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"n\":")
+            .unwrap();
+        let tmp = path.with_extension("jsonl.tmp");
+        fs::create_dir(&tmp).unwrap();
+
+        let mut q = Queue::open(path.clone());
+        q.push(line(2)).unwrap();
+
+        fs::remove_dir(tmp).unwrap();
+        assert_eq!(Queue::open(path).batch(20), vec![line(1), line(2)]);
     }
 
     #[test]

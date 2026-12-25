@@ -3,7 +3,7 @@
   "envelopes": [
     {
       "label": "session_start with system context",
-      "json": "{\"id\":\"0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b\",\"userId\":\"99999999-8888-4777-8666-555555555555\",\"sessionId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"appVersion\":\"1.4.0\",\"timestamp\":\"2026-12-06T12:00:00.000Z\",\"event\":{\"type\":\"session_start\",\"properties\":{\"system\":{\"os\":\"darwin\",\"platform\":\"darwin\",\"osVersion\":\"15.1.0\",\"arch\":\"arm64\",\"cpuCount\":10,\"locale\":\"en-GB\"},\"sdk\":{\"kind\":\"tauri\",\"version\":\"0.3.0\"}}}}"
+      "json": "{\"id\":\"0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b\",\"userId\":\"99999999-8888-4777-8666-555555555555\",\"sessionId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"appVersion\":\"1.4.0\",\"timestamp\":\"2026-12-06T12:00:00.000Z\",\"event\":{\"type\":\"session_start\",\"properties\":{\"system\":{\"os\":\"darwin\",\"platform\":\"darwin\",\"osVersion\":\"15.1.0\",\"arch\":\"arm64\",\"cpuCount\":10,\"locale\":\"en-GB\"},\"sdk\":{\"kind\":\"tauri\",\"version\":\"0.3.1\"}}}}"
     },
     {
       "label": "session_end with durationMs",

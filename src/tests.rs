@@ -287,6 +287,52 @@ fn a_401_holds_the_queue_and_a_500_keeps_it_for_later() {
     assert!(queued(dir.path()).is_empty());
 }
 
+#[test]
+fn offline_flush_and_shutdown_retry_a_failed_queue_write() {
+    for shutdown in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let offline = Server::start(vec![(503, vec![], "{}".into())]);
+        let client = start(dir.path(), &offline.url, "1.0.0");
+        let queue = dir.path().join(crate::queue::QUEUE_FILE);
+        let backup = dir.path().join("queue-backup");
+        fs::rename(&queue, &backup).unwrap();
+        fs::create_dir(&queue).unwrap();
+        client.track("after_disk_failure", None);
+        fs::remove_dir(&queue).unwrap();
+        fs::rename(&backup, &queue).unwrap();
+        assert_eq!(queued(dir.path()).len(), 1);
+
+        let timeout = Duration::from_secs(5);
+        let drained = if shutdown {
+            client.shutdown(timeout)
+        } else {
+            client.flush(timeout)
+        };
+        assert!(!drained);
+        let rows = queued(dir.path());
+        let mut expected = vec![event_type::SESSION_START, "after_disk_failure"];
+        if shutdown {
+            expected.push(event_type::SESSION_END);
+        }
+        assert_eq!(rows.iter().map(label).collect::<Vec<_>>(), expected);
+        if !shutdown {
+            assert!(!client.shutdown(timeout));
+        }
+
+        let online = Server::start(vec![ok()]);
+        let reopened = start(dir.path(), &online.url, "1.0.0");
+        assert!(reopened.flush(timeout));
+        assert_eq!(
+            online
+                .events()
+                .iter()
+                .filter(|row| label(row) == "after_disk_failure")
+                .count(),
+            1
+        );
+    }
+}
+
 /// Runs in a child process so the test can read its real stderr.
 #[test]
 fn a_rejected_key_is_visible_in_development_without_a_logger() {
