@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-fission"
-version = "0.3.1"
+version = "0.3.2"
 description = "Fission analytics for Tauri v2 apps: sessions, lifecycle, custom events and crash counts."
 edition = "2021"
 publish = ["crates-io"]
@@ -35,6 +35,9 @@ log = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 tauri = { version = "2.13", default-features = false, features = ["test"] }
