@@ -57,7 +57,27 @@ fn os_version() -> Option<String> {
     }
 }
 
-#[cfg(not(unix))]
+/// The Windows kernel release, as reported by Node's `os.release()`.
+#[cfg(windows)]
+fn os_version() -> Option<String> {
+    use windows_sys::{
+        Wdk::System::SystemServices::RtlGetVersion,
+        Win32::System::SystemInformation::OSVERSIONINFOW,
+    };
+
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    (unsafe { RtlGetVersion(&mut version) } == 0).then(|| {
+        format!(
+            "{}.{}.{}",
+            version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber
+        )
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn os_version() -> Option<String> {
     None
 }
@@ -77,7 +97,6 @@ fn locale() -> Option<String> {
 }
 
 /// The `system` object, in the shape `@fissiongg/sdk` sends
-/// (the fields a Rust process can read without more dependencies).
 pub fn system_context(app_version: &str) -> Properties {
     let os = std::env::consts::OS;
     let mut system = Properties::new();
@@ -174,5 +193,21 @@ mod tests {
         assert!(system["cpuCount"].as_u64().unwrap() >= 1);
         #[cfg(unix)]
         assert!(system["osVersion"].is_string());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_session_context_contains_a_kernel_release() {
+        let system = system_context("1.4.0");
+        assert_eq!(system["os"], "win32");
+        let release = system["osVersion"]
+            .as_str()
+            .expect("Windows kernel release");
+        let parts: Vec<u32> = release
+            .split('.')
+            .map(|part| part.parse().unwrap())
+            .collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[0] > 0 && parts[2] > 0);
     }
 }

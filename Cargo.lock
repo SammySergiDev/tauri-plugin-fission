@@ -2529,7 +2529,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-fission"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "libc",
  "log",
@@ -2541,6 +2541,7 @@ dependencies = [
  "time",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -19,8 +19,8 @@ You need Tauri 2.13 or later in the 2.x series and Rust 1.92 or later. The
 plugin is for desktop apps on Windows, macOS and Linux. From your app's root:
 
 ```sh
-cargo add --manifest-path src-tauri/Cargo.toml tauri-plugin-fission@0.3.1
-npm install @fissiongg/sdk@0.5.2 @tauri-apps/api@^2
+cargo add --manifest-path src-tauri/Cargo.toml tauri-plugin-fission@0.3.2
+npm install @fissiongg/sdk@0.5.3 @tauri-apps/api@^2
 ```
 
 The npm package is the webview half. Skip it if you only track from Rust.
@@ -127,7 +127,7 @@ recorded or sent until your app grants consent.
 | Sent | Contents |
 | --- | --- |
 | With every event | A random installation ID, a session ID, an event ID, your app's version, the time and an `env` label when one is set |
-| Session start | Operating system, kernel version (macOS and Linux), CPU architecture and core count, locale (when set in the environment), plugin version, the consent choice and whether it is a debug build |
+| Session start | Operating system, kernel version when available (on Windows from plugin 0.3.2), CPU architecture and core count, locale (when set in the environment), your app's version, plugin version, the consent choice and whether it is a debug build |
 | Session end | How long it lasted, and whether the previous run crashed or stopped without exiting |
 | App and window events | Ready, resumed and exit. Window created, destroyed, focused and blurred, with the window's Tauri label |
 | `app.crash` | That a panic ended the app, and the operating system. No panic message, stack trace or memory dump |
